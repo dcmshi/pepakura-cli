@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pepakura-cli"
+version = "0.1.0"
+description = "Command-line driver for Pepakura Designer 6 on Windows: open, unfold, and export models via GUI automation."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "dcmshi" }]
+keywords = ["pepakura", "papercraft", "unfold", "cli", "windows"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+]
+dependencies = []
+
+[project.scripts]
+pepakura-cli = "pepakura_cli:main"
+
+[tool.setuptools]
+py-modules = ["pepakura_cli"]
