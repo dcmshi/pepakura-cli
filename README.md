@@ -9,7 +9,7 @@ It uses only Python's standard library (`ctypes`, `argparse`, `winreg`, etc.) â€
 ## Features
 
 - Opens 3D models (`.obj`, `.mqo`, `.3ds`, `.pdo`, etc.) and waits until the pattern is unfolded.
-- Automatically dismisses Pepakura's pre-import info popups, `Change Model Coordinates` flip wizard, and `Set Scale` dialog.
+- Automatically dismisses Pepakura's pre-import info popups and notices (such as `8 edges were merged.`), the `Change Model Coordinates` flip wizard, and the `Set Scale` dialog.
 - Exports **PDF** via Pepakura's built-in `Print to PDF` command â€” this works without a license key, even on trial installs.
 - Also supports `.png`, `.jpg`, `.jpeg`, `.bmp`, `.tiff`, `.dxf`, `.svg`, `.eps`, `.emf` and `.pdo` through Pepakura's normal export/save commands (**these require a licensed Pepakura Designer 6**).
 - Handles output directories, default filenames, and `Confirm Save As` overwrite prompts automatically.
@@ -114,7 +114,7 @@ This tool does not modify Pepakura or bypass its licensing checks. It simply cal
 
 ## How it works / things to know
 
-- **It drives a visible GUI.** A Pepakura window opens while a job runs and is briefly brought to the foreground to paste file paths into the Save dialog (`Ctrl+V`). Avoid typing or moving the mouse during a run if possible.
+- **It drives a visible GUI, in the background.** A Pepakura window opens while a job runs, but it is started without taking the foreground, and the output path is sent straight to the Save dialog's file-name box, so neither your keyboard focus nor your clipboard is touched. (If a Save dialog ever refuses the text, the CLI falls back to focusing it and pasting.)
 - **Single shared window.** Pepakura 6 routes file opens to a shared window or reuses running instances. When Pepakura was not running before the CLI started, the CLI closes it after each file so batches stay isolated. If you already had Pepakura open before running, it stays open afterwards. Pass `--keep-open` to always leave it open.
 - **Layout settings.** Output reflects Pepakura's current 2D layout and settings (paper size, margins, flaps, etc.). Before saving PDF, the CLI unfolds the model if needed but does not change your paper or flap settings.
 

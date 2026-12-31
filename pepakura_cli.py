@@ -85,6 +85,13 @@ WM_CLOSE = 0x0010
 BM_CLICK = 0x00F5
 GW_OWNER = 4
 WM_KEYDOWN = 0x0100
+EM_SETSEL = 0x00B1
+EM_REPLACESEL = 0x00C2
+WM_GETTEXT = 0x000D
+WM_GETTEXTLENGTH = 0x000E
+SW_SHOWNOACTIVATE = 4
+FILENAME_COMBO_ID = 1148  # cmb13 in the common dialogs
+FILENAME_EDIT_ID = 1152  # edt1
 
 # Menu command IDs from Pepakura Designer 6's File/Others menus.
 CMD_SAVE_AS = 0x8035
@@ -274,11 +281,44 @@ def set_clipboard(text):
     u.CloseClipboard()
 
 
+def control_text(hwnd):
+    n = u.SendMessageW(hwnd, WM_GETTEXTLENGTH, 0, 0)
+    buf = ctypes.create_unicode_buffer(n + 1)
+    u.SendMessageW(hwnd, WM_GETTEXT, n + 1, ctypes.cast(buf, ctypes.c_void_p).value)
+    return buf.value
+
+
+def filename_edit(edits):
+    """The file-name box of a standard Save dialog: the edit inside combo box 1148, or edit 1152 in
+    the old style of dialog. The dialog has other edit boxes (address bar, search) that are wider."""
+    for c in edits:
+        if c["id"] == FILENAME_EDIT_ID:
+            return c["hwnd"]
+        h, depth = u.GetParent(c["hwnd"]), 0
+        while h and depth < 3:
+            if u.GetDlgCtrlID(h) == FILENAME_COMBO_ID:
+                return c["hwnd"]
+            h, depth = u.GetParent(h), depth + 1
+    return None
+
+
 def paste_path_into_dialog(dlg, text):
+    """Put the output path in the dialog's filename box.
+
+    The text is sent to the box directly, which needs neither the foreground nor the clipboard.
+    Only if the box does not take it is the old way used: focus the dialog and paste.
+    """
     edits = [c for c in children_info(dlg) if c["cls"] == "Edit" and c["vis"] and c["en"]]
     if not edits:
         raise RuntimeError(f"no filename edit box found in dialog {window_text(dlg)!r}")
-    edit = max(edits, key=lambda e: e["w"])["hwnd"]
+    edit = filename_edit(edits) or max(edits, key=lambda e: e["w"])["hwnd"]
+    new = ctypes.create_unicode_buffer(text)
+    # Replacing the selection, as typing does, makes the box tell the dialog its text changed;
+    # WM_SETTEXT changes what is shown but the dialog goes on using the name it had.
+    u.SendMessageW(edit, EM_SETSEL, 0, -1)
+    u.SendMessageW(edit, EM_REPLACESEL, 0, ctypes.cast(new, ctypes.c_void_p).value)
+    if control_text(edit) == text:
+        return
     set_clipboard(text)
     focus_window(dlg)
     wp = ctypes.c_ulong()
@@ -313,8 +353,16 @@ def handle_startup_dialogs(main, verbose=False):
             ctrls = children_info(d)
             ids = {c["id"] for c in ctrls if c["cls"] == "Button"}
             has_ok = any(c["cls"] == "Button" and c["id"] == 1 and c["text"] == "OK" for c in ctrls)
+            # A notice with OK as its only button ("8 edges were merged."): Windows gives that
+            # button id 2, not 1, when the box has no Cancel.
+            buttons = [c for c in ctrls if c["cls"] == "Button" and c["vis"]]
+            lone_ok = len(buttons) == 1 and buttons[0]["text"].replace("&", "") == "OK"
             # Dismiss informational/warning boxes only, never Yes/No save prompts.
-            if has_ok and 6 not in ids and 7 not in ids:
+            if lone_ok:
+                log(verbose, f"dismissing notice {read_license_error(d)!r} with OK")
+                u.PostMessageW(buttons[0]["hwnd"], BM_CLICK, 0, 0)
+                acted = True
+            elif has_ok and 6 not in ids and 7 not in ids:
                 log(verbose, f"dismissing info dialog {t!r} with OK")
                 click_button(d, lambda c: c["id"] == 1)
                 acted = True
@@ -334,7 +382,10 @@ def open_model(exe, input_path, timeout, verbose=False):
     stem = input_path.stem.lower()
     before = set(find_pepakura_mains())
     log(verbose, f"launching {exe} {input_path}")
-    proc = subprocess.Popen([str(exe), str(input_path)])
+    quiet = subprocess.STARTUPINFO()  # show the window without taking the foreground from the user
+    quiet.dwFlags = subprocess.STARTF_USESHOWWINDOW
+    quiet.wShowWindow = SW_SHOWNOACTIVATE
+    proc = subprocess.Popen([str(exe), str(input_path)], startupinfo=quiet)
 
     deadline = time.time() + 45
     main = None
