@@ -130,6 +130,114 @@ MODELESS_TITLES = {
 }
 
 
+STARTED = []  # the Pepakura processes this run started
+DESKTOP_NAME = "pepakura-cli"
+HEADLESS = False  # set by main(): Pepakura runs on a desktop of its own, off the screen
+
+
+class StartupInfo(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.c_ulong),
+        ("lpReserved", ctypes.c_wchar_p),
+        ("lpDesktop", ctypes.c_wchar_p),
+        ("lpTitle", ctypes.c_wchar_p),
+        ("dwX", ctypes.c_ulong),
+        ("dwY", ctypes.c_ulong),
+        ("dwXSize", ctypes.c_ulong),
+        ("dwYSize", ctypes.c_ulong),
+        ("dwXCountChars", ctypes.c_ulong),
+        ("dwYCountChars", ctypes.c_ulong),
+        ("dwFillAttribute", ctypes.c_ulong),
+        ("dwFlags", ctypes.c_ulong),
+        ("wShowWindow", ctypes.c_ushort),
+        ("cbReserved2", ctypes.c_ushort),
+        ("lpReserved2", ctypes.c_void_p),
+        ("hStdInput", ctypes.c_void_p),
+        ("hStdOutput", ctypes.c_void_p),
+        ("hStdError", ctypes.c_void_p),
+    ]
+
+
+class ProcessInfo(ctypes.Structure):
+    _fields_ = [
+        ("hProcess", ctypes.c_void_p),
+        ("hThread", ctypes.c_void_p),
+        ("dwProcessId", ctypes.c_ulong),
+        ("dwThreadId", ctypes.c_ulong),
+    ]
+
+
+class Started:
+    """A process started with CreateProcess: just what open_model and main need of it."""
+
+    def __init__(self, info):
+        self.handle, self.pid, self.returncode = info.hProcess, info.dwProcessId, None
+        k32.CloseHandle(ctypes.c_void_p(info.hThread))
+
+    def poll(self):
+        code = ctypes.c_ulong()
+        k32.GetExitCodeProcess(ctypes.c_void_p(self.handle), ctypes.byref(code))
+        self.returncode = None if code.value == 259 else code.value  # 259: still running
+        return self.returncode
+
+    def kill(self):
+        if self.poll() is None:
+            k32.TerminateProcess(ctypes.c_void_p(self.handle), 1)
+
+
+def enter_private_desktop():
+    """Make a desktop that is never shown and move this thread onto it.
+
+    Windows, and the messages between them, belong to one desktop. Pepakura is started on this
+    one, so its window and every dialog it opens exist as usual but nothing appears on the
+    screen and the user's focus is never touched; this thread joins it to find and drive them.
+    """
+    u.CreateDesktopW.restype = ctypes.c_void_p
+    u.CreateDesktopW.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_void_p,
+    ]
+    u.SetThreadDesktop.argtypes = [ctypes.c_void_p]
+    desk = u.CreateDesktopW(DESKTOP_NAME, None, None, 0, 0x10000000, None)  # GENERIC_ALL
+    if not desk or not u.SetThreadDesktop(desk):
+        raise OSError(f"could not make a private desktop (error {k32.GetLastError()})")
+    return desk
+
+
+def start_on_private_desktop(exe, input_path):
+    si = StartupInfo()
+    si.cb = ctypes.sizeof(si)
+    si.lpDesktop = "WinSta0\\" + DESKTOP_NAME
+    info = ProcessInfo()
+    cmd = ctypes.create_unicode_buffer(subprocess.list2cmdline([str(exe), str(input_path)]))
+    k32.CreateProcessW.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_wchar_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_ulong,
+        ctypes.c_void_p,
+        ctypes.c_wchar_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    if not k32.CreateProcessW(
+        None, cmd, None, None, False, 0, None, str(Path(exe).parent), ctypes.byref(si), ctypes.byref(info)
+    ):
+        raise OSError(f"could not start {exe} (error {k32.GetLastError()})")
+    return Started(info)
+
+
+def pepakura_running():
+    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq pepakura6.exe", "/NH"], capture_output=True, text=True)
+    return "pepakura6.exe" in out.stdout.lower()
+
+
 class Rect(ctypes.Structure):
     _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
@@ -160,7 +268,7 @@ def window_pid(hwnd):
 def enum_top_windows():
     result = []
 
-    def cb(h, l):
+    def cb(h, _):
         result.append(h)
         return True
 
@@ -171,7 +279,7 @@ def enum_top_windows():
 def enum_children(hwnd):
     result = []
 
-    def cb(h, l):
+    def cb(h, _):
         result.append(h)
         return True
 
@@ -224,15 +332,17 @@ def children_info(hwnd):
     for ch in enum_children(hwnd):
         r = Rect()
         u.GetWindowRect(ch, ctypes.byref(r))
-        info.append({
-            "hwnd": ch,
-            "cls": window_class(ch),
-            "id": u.GetDlgCtrlID(ch),
-            "text": window_text(ch),
-            "en": bool(u.IsWindowEnabled(ch)),
-            "vis": bool(u.IsWindowVisible(ch)),
-            "w": r.right - r.left,
-        })
+        info.append(
+            {
+                "hwnd": ch,
+                "cls": window_class(ch),
+                "id": u.GetDlgCtrlID(ch),
+                "text": window_text(ch),
+                "en": bool(u.IsWindowEnabled(ch)),
+                "vis": bool(u.IsWindowVisible(ch)),
+                "w": r.right - r.left,
+            }
+        )
     return info
 
 
@@ -382,10 +492,14 @@ def open_model(exe, input_path, timeout, verbose=False):
     stem = input_path.stem.lower()
     before = set(find_pepakura_mains())
     log(verbose, f"launching {exe} {input_path}")
-    quiet = subprocess.STARTUPINFO()  # show the window without taking the foreground from the user
-    quiet.dwFlags = subprocess.STARTF_USESHOWWINDOW
-    quiet.wShowWindow = SW_SHOWNOACTIVATE
-    proc = subprocess.Popen([str(exe), str(input_path)], startupinfo=quiet)
+    if HEADLESS:
+        proc = start_on_private_desktop(exe, input_path)
+    else:
+        quiet = subprocess.STARTUPINFO()  # show the window without taking the foreground from the user
+        quiet.dwFlags = subprocess.STARTF_USESHOWWINDOW
+        quiet.wShowWindow = SW_SHOWNOACTIVATE
+        proc = subprocess.Popen([str(exe), str(input_path)], startupinfo=quiet)
+    STARTED.append(proc)
 
     deadline = time.time() + 45
     main = None
@@ -506,8 +620,7 @@ def export_file(main, out_path, fmt, timeout, verbose=False):
             size = out_path.stat().st_size
             mtime_changed = before_mtime is None or out_path.stat().st_mtime_ns != before_mtime
             export_busy = any(
-                window_text(d) in ("Save As", "Confirm Save As", "Printing", "Progress")
-                for d in main_dialogs(main)
+                window_text(d) in ("Save As", "Confirm Save As", "Printing", "Progress") for d in main_dialogs(main)
             )
             if mtime_changed and size > 0 and not export_busy and u.IsWindowEnabled(main):
                 if size != last_size:
@@ -715,13 +828,21 @@ def parse_args(argv):
     p.add_argument("-o", "--output", help="output file (single input) or output directory (multiple inputs)")
     p.add_argument("--out-dir", help="directory to write outputs into (named <stem>.<format>)")
     p.add_argument(
-        "--format", default="pdf", choices=sorted(FORMAT_COMMANDS),
+        "--format",
+        default="pdf",
+        choices=sorted(ext[1:] for ext in FORMAT_COMMANDS),
         help="export format used for output names without an explicit extension (default: pdf)",
     )
-    p.add_argument("--keep-open", action="store_true", help="leave Pepakura Designer open afterwards")
+    p.add_argument("--keep-open", action="store_true", help="leave Pepakura Designer open afterwards (implies --show)")
+    p.add_argument(
+        "--show",
+        action="store_true",
+        help="run Pepakura on your own desktop, where you can watch it (default: on a hidden desktop)",
+    )
     p.add_argument("--timeout", type=float, default=120, help="timeout in seconds per model (default: 120)")
     p.add_argument(
-        "--exe", default=None,
+        "--exe",
+        default=None,
         help="path to pepakura6.exe (otherwise resolved via PEPAURA6_EXE, saved config, or auto-discovery)",
     )
     p.add_argument("--set-exe", metavar="PATH", help="save pepakura6.exe location to config and exit")
@@ -754,7 +875,7 @@ def parse_args(argv):
 
     jobs = []
     fmt = args.format
-    for idx, inp_s in enumerate(inputs):
+    for inp_s in inputs:
         inp = Path(inp_s).expanduser().resolve()
         if not inp.is_file():
             p.error(f"input file not found: {inp}")
@@ -815,6 +936,18 @@ def main(argv=None):
         print("error: failed to acquire Pepakura CLI lock", file=sys.stderr)
         return 2
 
+    global HEADLESS
+    HEADLESS = not (args.show or args.keep_open)
+    if HEADLESS and pepakura_running():
+        # A second Pepakura hands its file to the one already open, which is on the user's desktop.
+        print("note: Pepakura Designer is already open, so this run uses its window (as --show).", file=sys.stderr)
+        HEADLESS = False
+    if HEADLESS:
+        try:
+            enter_private_desktop()
+        except OSError as e:
+            print(f"note: {e}; running on your desktop instead.", file=sys.stderr)
+            HEADLESS = False
     had_pepakura_before = bool(find_pepakura_mains())
     results = []
     try:
@@ -837,6 +970,10 @@ def main(argv=None):
                     # If a previous window was already closed or changed handle, clear leftovers before next job.
                     for m in find_pepakura_mains():
                         close_pepakura(m, verbose=args.verbose)
+                if HEADLESS:  # nothing may be left running where nobody can see it
+                    for proc in STARTED:
+                        proc.kill()
+                    STARTED.clear()
     finally:
         k32.ReleaseMutex(mutex)
         k32.CloseHandle(mutex)

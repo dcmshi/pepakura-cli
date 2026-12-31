@@ -20,7 +20,7 @@ It uses only Python's standard library (`ctypes`, `argparse`, `winreg`, etc.) â€
 
 - Windows (tested on Windows 11 with Pepakura Designer 6)
 - Python 3.9+ (`python` on PATH, or `py -3`)
-- Pepakura Designer 6 installed (the GUI briefly appears and runs during conversion)
+- Pepakura Designer 6 installed (it runs on a hidden desktop during conversion)
 
 ## Install
 
@@ -88,7 +88,10 @@ pepakura-cli a.obj b.obj c.obj -o out_dir
 rem Use default format when filename has no extension:
 pepakura-cli model.obj out --format pdf
 
-rem Leave Pepakura open after finishing:
+rem Watch it work on your own desktop instead of a hidden one:
+pepakura-cli model.obj out.pdf --show
+
+rem Leave Pepakura open after finishing (implies --show):
 pepakura-cli model.pdo out.pdf --keep-open
 
 rem Increase timeout for heavy models:
@@ -114,7 +117,8 @@ This tool does not modify Pepakura or bypass its licensing checks. It simply cal
 
 ## How it works / things to know
 
-- **It drives a visible GUI, in the background.** A Pepakura window opens while a job runs, but it is started without taking the foreground, and the output path is sent straight to the Save dialog's file-name box, so neither your keyboard focus nor your clipboard is touched. (If a Save dialog ever refuses the text, the CLI falls back to focusing it and pasting.)
+- **It runs out of sight.** Pepakura is started on a Windows desktop of its own that is never shown. Its window and dialogs exist there as usual and the CLI drives them by message, so nothing appears on your screen and your focus and clipboard are not touched. Pass `--show` to run it on your own desktop and watch (there it is started without taking the foreground). Nothing is left running on the hidden desktop when a job ends.
+- **If Pepakura is already open**, a second copy hands its file to the open one, so the run uses that window as with `--show`.
 - **Single shared window.** Pepakura 6 routes file opens to a shared window or reuses running instances. When Pepakura was not running before the CLI started, the CLI closes it after each file so batches stay isolated. If you already had Pepakura open before running, it stays open afterwards. Pass `--keep-open` to always leave it open.
 - **Layout settings.** Output reflects Pepakura's current 2D layout and settings (paper size, margins, flaps, etc.). Before saving PDF, the CLI unfolds the model if needed but does not change your paper or flap settings.
 
@@ -123,3 +127,12 @@ This tool does not modify Pepakura or bypass its licensing checks. It simply cal
 MIT â€” see [LICENSE](LICENSE).
 
 Not affiliated with or endorsed by Tama Software Ltd. Pepakura is a trademark of its respective owner.
+
+## Development
+
+Needs [uv](https://docs.astral.sh/uv/). The tests need Windows but not Pepakura.
+
+```bat
+uv sync
+uv run ruff check && uv run ruff format --check && uv run ty check && uv run pytest
+```
